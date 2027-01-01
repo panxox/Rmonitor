@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -29,16 +29,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA,
-    IDC_ARROW, LWA_COLORKEY, MSG, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_ERASEBKGND,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    SetTimer, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, IDC_ARROW, MSG, WM_APP,
+    WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use config::{is_autostart_enabled, set_autostart, AppConfig, DailyTraffic};
 use metrics::weather::{fetch_weather, WeatherInfo};
 use metrics::{MetricsCollector, SystemSnapshot};
-use renderer::{transparent_key, Renderer};
+use renderer::Renderer;
 use settings::{
     SettingsHost, ACTION_CONFIG_UPDATED, ACTION_RESET_TRAFFIC, ACTION_WEATHER_REFRESH,
 };
@@ -114,17 +114,39 @@ impl AppState {
             .sync_overlay(hwnd, width, cfg.offset_x, force_zorder);
     }
 
-    fn sync_theme(&mut self, hwnd: HWND) -> bool {
+    fn sync_theme(&mut self) -> bool {
         let cfg = self.current_config();
         let light = is_light_taskbar(cfg.theme_mode);
         let changed = light != self.light_theme;
         self.light_theme = light;
-        if changed {
-            unsafe {
-                SetLayeredWindowAttributes(hwnd, transparent_key(light), 0, LWA_COLORKEY);
+        changed
+    }
+
+    fn redraw(&mut self, hwnd: HWND) {
+        let mut rc: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetClientRect(hwnd, &mut rc) } == 0 {
+            return;
+        }
+        let width = rc.right - rc.left;
+        let height = rc.bottom - rc.top;
+        let dpi = self.taskbar.dpi();
+        let cfg = self.current_config();
+        let mut snap = self.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
+        if snap.weather.city.is_empty() {
+            if let Ok(w) = self.weather.lock() {
+                snap.weather = w.clone();
             }
         }
-        changed
+        self.renderer.present_layered(
+            hwnd,
+            width,
+            height,
+            dpi,
+            self.light_theme,
+            self.hovered,
+            &cfg,
+            &snap,
+        );
     }
 
     fn apply_config_change(&mut self, hwnd: HWND) {
@@ -134,11 +156,9 @@ impl AppState {
         }
         self.refresh_ms.store(cfg.refresh_ms, Ordering::Relaxed);
         let _ = cfg.save();
-        self.sync_theme(hwnd);
+        self.sync_theme();
         self.sync_layout(hwnd, true);
-        unsafe {
-            InvalidateRect(hwnd, ptr::null(), 0);
-        }
+        self.redraw(hwnd);
     }
 
     fn handle_command(&mut self, hwnd: HWND, cmd: usize) {
@@ -327,10 +347,6 @@ fn main() {
         return;
     }
 
-    unsafe {
-        SetLayeredWindowAttributes(hwnd, transparent_key(light_theme), 0, LWA_COLORKEY);
-    }
-
     let mut state = Box::new(AppState {
         config: Arc::clone(&config),
         snapshot: Arc::clone(&snapshot),
@@ -349,6 +365,7 @@ fn main() {
     });
 
     state.sync_layout(hwnd, true);
+    state.redraw(hwnd);
     state.tray = Some(TrayIcon::new(hwnd, WM_APP_TRAY));
 
     let state_ptr = Box::into_raw(state);
@@ -410,7 +427,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(ref mut tray) = state.tray {
                 tray.add();
             }
-            InvalidateRect(hwnd, ptr::null(), 0);
+            state.redraw(hwnd);
             return 0;
         }
 
@@ -418,34 +435,7 @@ unsafe extern "system" fn wnd_proc(
             WM_ERASEBKGND => return 1,
             WM_PAINT => {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                let mut rc: RECT = std::mem::zeroed();
-                GetClientRect(hwnd, &mut rc);
-                let width = rc.right - rc.left;
-                let height = rc.bottom - rc.top;
-                let dpi = state.taskbar.dpi();
-                let cfg = state.current_config();
-                let mut snap = state
-                    .snapshot
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                if snap.weather.city.is_empty() {
-                    if let Ok(w) = state.weather.lock() {
-                        snap.weather = w.clone();
-                    }
-                }
-
-                state.renderer.paint(
-                    hdc,
-                    width,
-                    height,
-                    dpi,
-                    state.light_theme,
-                    state.hovered,
-                    &cfg,
-                    &snap,
-                );
+                BeginPaint(hwnd, &mut ps);
                 EndPaint(hwnd, &ps);
                 return 0;
             }
@@ -462,7 +452,7 @@ unsafe extern "system" fn wnd_proc(
                     tray.update_tooltip(&snap);
                 }
                 state.settings_host.refresh_traffic_display(&state.snapshot);
-                InvalidateRect(hwnd, ptr::null(), 0);
+                state.redraw(hwnd);
                 return 0;
             }
             WM_APP_SETTINGS_CHANGED => {
@@ -487,14 +477,14 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_TIMER if wparam == TIMER_LAYOUT_WATCHDOG => {
                 state.sync_layout(hwnd, false);
-                if state.sync_theme(hwnd) {
-                    InvalidateRect(hwnd, ptr::null(), 0);
+                if state.sync_theme() {
+                    state.redraw(hwnd);
                 }
                 return 0;
             }
             WM_SETTINGCHANGE => {
-                if state.sync_theme(hwnd) {
-                    InvalidateRect(hwnd, ptr::null(), 0);
+                if state.sync_theme() {
+                    state.redraw(hwnd);
                 }
                 return 0;
             }
@@ -511,7 +501,7 @@ unsafe extern "system" fn wnd_proc(
                 }
                 if !state.hovered {
                     state.hovered = true;
-                    InvalidateRect(hwnd, ptr::null(), 0);
+                    state.redraw(hwnd);
                 }
                 return 0;
             }
@@ -519,7 +509,7 @@ unsafe extern "system" fn wnd_proc(
                 state.tracking_mouse = false;
                 if state.hovered {
                     state.hovered = false;
-                    InvalidateRect(hwnd, ptr::null(), 0);
+                    state.redraw(hwnd);
                 }
                 return 0;
             }

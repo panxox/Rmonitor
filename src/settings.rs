@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_VSCROLL,
 };
 
-use crate::config::{AppConfig, SpeedUnitStyle, ThemeMode};
+use crate::config::{AppConfig, ColorStyle, SpeedUnitStyle, ThemeMode};
 use crate::metrics::{format_bytes, SystemSnapshot};
 
 pub const ACTION_CONFIG_UPDATED: usize = 1;
@@ -41,6 +41,8 @@ const ID_CMB_SIZE: i32 = 2102;
 const ID_CMB_THEME: i32 = 2103;
 const ID_CMB_REFRESH: i32 = 2104;
 const ID_CMB_NET_UNIT: i32 = 2105;
+const ID_CMB_COLOR_STYLE: i32 = 2106;
+const ID_CHK_FONT_BOLD: i32 = 2107;
 
 const ID_BTN_LEFT: i32 = 2201;
 const ID_BTN_RESET_POS: i32 = 2202;
@@ -128,7 +130,7 @@ impl SettingsHost {
         }
 
         let win_w = 430;
-        let win_h = 468;
+        let win_h = 502;
         let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
         let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
         let x = ((screen_w - win_w) / 2).max(40);
@@ -268,7 +270,7 @@ unsafe fn build_controls(
     add_label(parent, hinst, font, 0, "提示：勾选或取消后将立即在任务栏生效", 28, 60, 340, 18);
 
     // Section 2: 字体与外观
-    add_group(parent, hinst, font, "字体与外观", 14, 96, 386, 128);
+    add_group(parent, hinst, font, "字体与外观", 14, 96, 386, 162);
     add_label(parent, hinst, font, 0, "本机字体:", 28, 122, 68, 22);
     let cmb_font = add_combobox(parent, hinst, font, ID_CMB_FONT, 98, 118, 286, 240);
     let fonts = enumerate_installed_fonts();
@@ -334,11 +336,36 @@ unsafe fn build_controls(
     };
     SendMessageW(cmb_unit, CB_SETCURSEL, unit_idx, 0);
 
+    add_label(parent, hinst, font, 0, "配色风格:", 28, 224, 68, 22);
+    let cmb_color = add_combobox(parent, hinst, font, ID_CMB_COLOR_STYLE, 98, 220, 146, 100);
+    for label in ["LiteMonitor 彩字", "Win11 纯净单色"] {
+        let wide = to_wide(label);
+        SendMessageW(cmb_color, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+    }
+    let color_idx = match cfg.color_style {
+        ColorStyle::LiteMonitor => 0,
+        ColorStyle::Monochrome => 1,
+    };
+    SendMessageW(cmb_color, CB_SETCURSEL, color_idx, 0);
+
+    add_checkbox(
+        parent,
+        hinst,
+        font,
+        ID_CHK_FONT_BOLD,
+        "中等加粗 (SemiBold)",
+        256,
+        222,
+        134,
+        22,
+        cfg.font_bold,
+    );
+
     // Section 3: 任务栏位置微调
-    add_group(parent, hinst, font, "任务栏位置微调", 14, 234, 386, 58);
-    add_button(parent, hinst, font, ID_BTN_LEFT, "← 左移 12px", 28, 256, 86, 26);
-    add_button(parent, hinst, font, ID_BTN_RESET_POS, "重置位置", 122, 256, 74, 26);
-    add_button(parent, hinst, font, ID_BTN_RIGHT, "右移 12px →", 204, 256, 86, 26);
+    add_group(parent, hinst, font, "任务栏位置微调", 14, 268, 386, 58);
+    add_button(parent, hinst, font, ID_BTN_LEFT, "← 左移 12px", 28, 290, 86, 26);
+    add_button(parent, hinst, font, ID_BTN_RESET_POS, "重置位置", 122, 290, 74, 26);
+    add_button(parent, hinst, font, ID_BTN_RIGHT, "右移 12px →", 204, 290, 86, 26);
     add_label(
         parent,
         hinst,
@@ -346,21 +373,21 @@ unsafe fn build_controls(
         ID_LBL_OFFSET,
         &format!("偏移: {} px", cfg.offset_x),
         302,
-        260,
+        294,
         88,
         20,
     );
 
     // Section 4: 天气城市（留空自动定位）
-    add_group(parent, hinst, font, "天气城市（留空则按 IP 自动定位）", 14, 300, 386, 58);
-    add_label(parent, hinst, font, 0, "省:", 28, 324, 24, 22);
-    add_edit(parent, hinst, font, ID_EDT_PROVINCE, &cfg.weather_province, 52, 321, 96, 24);
-    add_label(parent, hinst, font, 0, "市:", 158, 324, 24, 22);
-    add_edit(parent, hinst, font, ID_EDT_CITY, &cfg.weather_city, 182, 321, 96, 24);
-    add_button(parent, hinst, font, ID_BTN_APPLY_WEATHER, "应用并刷新", 288, 320, 98, 26);
+    add_group(parent, hinst, font, "天气城市（留空则按 IP 自动定位）", 14, 334, 386, 58);
+    add_label(parent, hinst, font, 0, "省:", 28, 358, 24, 22);
+    add_edit(parent, hinst, font, ID_EDT_PROVINCE, &cfg.weather_province, 52, 355, 96, 24);
+    add_label(parent, hinst, font, 0, "市:", 158, 358, 24, 22);
+    add_edit(parent, hinst, font, ID_EDT_CITY, &cfg.weather_city, 182, 355, 96, 24);
+    add_button(parent, hinst, font, ID_BTN_APPLY_WEATHER, "应用并刷新", 288, 354, 98, 26);
 
     // Section 5: 今日流量记录
-    add_group(parent, hinst, font, "今日流量记录", 14, 366, 386, 56);
+    add_group(parent, hinst, font, "今日流量记录", 14, 400, 386, 56);
     add_label(
         parent,
         hinst,
@@ -368,11 +395,11 @@ unsafe fn build_controls(
         ID_LBL_TRAFFIC,
         &format_traffic_summary(snap),
         28,
-        390,
+        424,
         274,
         20,
     );
-    add_button(parent, hinst, font, ID_BTN_RESET_TRAFFIC, "清零记录", 308, 386, 78, 25);
+    add_button(parent, hinst, font, ID_BTN_RESET_TRAFFIC, "清零记录", 308, 420, 78, 25);
 }
 
 unsafe extern "system" fn settings_wnd_proc(
@@ -469,6 +496,29 @@ unsafe extern "system" fn settings_wnd_proc(
                     };
                     if let Ok(mut cfg) = state.config.lock() {
                         cfg.speed_unit_style = style;
+                        updated_config = true;
+                    }
+                }
+                ID_CMB_COLOR_STYLE if notif == CBN_SELCHANGE => {
+                    let idx = SendMessageW(GetDlgItem(hwnd, ID_CMB_COLOR_STYLE), CB_GETCURSEL, 0, 0);
+                    let style = match idx {
+                        1 => ColorStyle::Monochrome,
+                        _ => ColorStyle::LiteMonitor,
+                    };
+                    if let Ok(mut cfg) = state.config.lock() {
+                        cfg.color_style = style;
+                        updated_config = true;
+                    }
+                }
+                ID_CHK_FONT_BOLD => {
+                    let checked = SendMessageW(
+                        GetDlgItem(hwnd, ID_CHK_FONT_BOLD),
+                        BM_GETCHECK,
+                        0,
+                        0,
+                    ) == BST_CHECKED as isize;
+                    if let Ok(mut cfg) = state.config.lock() {
+                        cfg.font_bold = checked;
                         updated_config = true;
                     }
                 }

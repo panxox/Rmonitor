@@ -32,6 +32,20 @@ impl Default for SpeedUnitStyle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColorStyle {
+    /// LiteMonitor-inspired comfortable semantic status colors (emerald/amber/coral values).
+    LiteMonitor,
+    /// Native Windows 11 monochrome (uniform crisp white/dark text).
+    Monochrome,
+}
+
+impl Default for ColorStyle {
+    fn default() -> Self {
+        Self::LiteMonitor
+    }
+}
+
 pub const DEFAULT_FONT_FAMILY: &str = "Microsoft YaHei UI";
 pub const DEFAULT_FONT_SIZE: i32 = 12;
 
@@ -47,9 +61,11 @@ pub struct AppConfig {
     pub weather_city: String,
     pub refresh_ms: u64,
     pub theme_mode: ThemeMode,
+    pub color_style: ColorStyle,
     pub offset_x: i32,
     pub font_family: String,
     pub font_size: i32,
+    pub font_bold: bool,
     pub speed_unit_style: SpeedUnitStyle,
 }
 
@@ -65,9 +81,11 @@ impl Default for AppConfig {
             weather_city: String::new(),
             refresh_ms: 1000,
             theme_mode: ThemeMode::Auto,
+            color_style: ColorStyle::LiteMonitor,
             offset_x: 0,
             font_family: DEFAULT_FONT_FAMILY.to_string(),
             font_size: DEFAULT_FONT_SIZE,
+            font_bold: true,
             speed_unit_style: SpeedUnitStyle::Full,
         }
     }
@@ -284,9 +302,11 @@ mod tests {
             weather_city: String::new(),
             refresh_ms: 100,
             theme_mode: ThemeMode::Dark,
+            color_style: ColorStyle::Monochrome,
             offset_x: -12,
             font_family: "".to_string(),
             font_size: 40,
+            font_bold: false,
             speed_unit_style: SpeedUnitStyle::Short,
         };
         let json = serde_json::to_string(&cfg).unwrap();
@@ -295,9 +315,11 @@ mod tests {
         assert!(parsed.show_net);
         assert!(parsed.show_cpu);
         assert_eq!(parsed.theme_mode, ThemeMode::Dark);
+        assert_eq!(parsed.color_style, ColorStyle::Monochrome);
         assert_eq!(parsed.offset_x, -12);
         assert_eq!(parsed.font_family, DEFAULT_FONT_FAMILY);
         assert_eq!(parsed.font_size, 18);
+        assert!(!parsed.font_bold);
         assert_eq!(parsed.speed_unit_style, SpeedUnitStyle::Short);
     }
 }

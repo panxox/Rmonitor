@@ -1,90 +1,117 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
-use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, FillRect, GetStockObject, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
+    GdiFlush, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
+    ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS,
     DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, HBITMAP, HDC, HFONT, HGDIOBJ, NULL_PEN,
-    OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, HGDIOBJ,
+    OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
-use crate::config::{AppConfig, SpeedUnitStyle};
+use crate::config::{AppConfig, ColorStyle, SpeedUnitStyle};
 use crate::metrics::{format_speed, SystemSnapshot};
 
-/// Helper to pack RGB into Win32 COLORREF (0x00BBGGRR).
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-}
-
-/// Transparent color key matched to the taskbar theme so anti-aliased text edges blend cleanly.
-pub const fn transparent_key(light: bool) -> u32 {
-    if light {
-        rgb(242, 243, 245)
-    } else {
-        rgb(24, 25, 28)
-    }
-}
+#[derive(Clone, Copy)]
+struct Rgb(u8, u8, u8);
 
 #[derive(Clone, Copy)]
 struct Palette {
-    bg: u32,
-    hover_bg: u32,
-    label: u32,
-    text: u32,
-    warn: u32,
-    crit: u32,
+    label: Rgb,
+    normal_val: Rgb,
+    warn_val: Rgb,
+    crit_val: Rgb,
+    weather_val: Rgb,
+    hover_rgb: Rgb,
+    hover_alpha: u8,
 }
 
 impl Palette {
-    /// Native Windows 11 taskbar monochrome palette (unified crisp contrast for both labels & values).
-    fn for_theme(light: bool) -> Self {
-        if light {
-            Self {
-                bg: transparent_key(true),
-                hover_bg: rgb(228, 232, 238),
-                label: rgb(20, 22, 26),
-                text: rgb(20, 22, 26),
-                warn: rgb(194, 102, 10),
-                crit: rgb(208, 38, 38),
-            }
-        } else {
-            Self {
-                bg: transparent_key(false),
-                hover_bg: rgb(42, 45, 52),
-                label: rgb(255, 255, 255),
-                text: rgb(255, 255, 255),
-                warn: rgb(251, 191, 36),
-                crit: rgb(248, 113, 113),
-            }
+    fn for_theme(light: bool, style: ColorStyle) -> Self {
+        match (light, style) {
+            // LiteMonitor-inspired comfortable palette on Dark taskbar
+            (false, ColorStyle::LiteMonitor) => Self {
+                label: Rgb(242, 244, 248),
+                normal_val: Rgb(74, 222, 128),  // soft emerald green
+                warn_val: Rgb(251, 191, 36),    // warm amber
+                crit_val: Rgb(248, 113, 113),   // soft coral red
+                weather_val: Rgb(74, 222, 128), // clean matching emerald
+                hover_rgb: Rgb(255, 255, 255),
+                hover_alpha: 22,
+            },
+            // LiteMonitor-inspired comfortable palette on Light taskbar
+            (true, ColorStyle::LiteMonitor) => Self {
+                label: Rgb(24, 28, 34),
+                normal_val: Rgb(15, 123, 67),   // rich forest green
+                warn_val: Rgb(180, 83, 9),      // deep amber
+                crit_val: Rgb(220, 38, 38),     // crisp crimson
+                weather_val: Rgb(15, 123, 67),
+                hover_rgb: Rgb(0, 0, 0),
+                hover_alpha: 18,
+            },
+            // Win11 native monochrome on Dark taskbar
+            (false, ColorStyle::Monochrome) => Self {
+                label: Rgb(255, 255, 255),
+                normal_val: Rgb(255, 255, 255),
+                warn_val: Rgb(251, 191, 36),
+                crit_val: Rgb(248, 113, 113),
+                weather_val: Rgb(255, 255, 255),
+                hover_rgb: Rgb(255, 255, 255),
+                hover_alpha: 22,
+            },
+            // Win11 native monochrome on Light taskbar
+            (true, ColorStyle::Monochrome) => Self {
+                label: Rgb(20, 22, 26),
+                normal_val: Rgb(20, 22, 26),
+                warn_val: Rgb(194, 102, 10),
+                crit_val: Rgb(208, 38, 38),
+                weather_val: Rgb(20, 22, 26),
+                hover_rgb: Rgb(0, 0, 0),
+                hover_alpha: 18,
+            },
         }
     }
 
-    fn load_color(&self, pct: f32) -> u32 {
-        if pct >= 92.0 {
-            self.crit
-        } else if pct >= 85.0 {
-            self.warn
+    fn load_color(&self, pct: f32) -> Rgb {
+        if pct >= 85.0 {
+            self.crit_val
+        } else if pct >= 60.0 {
+            self.warn_val
         } else {
-            self.text
+            self.normal_val
+        }
+    }
+
+    fn net_color(&self, bps: f64, style: ColorStyle) -> Rgb {
+        if style == ColorStyle::Monochrome {
+            return self.normal_val;
+        }
+        if bps >= 10.0 * 1024.0 * 1024.0 {
+            self.crit_val
+        } else if bps >= 1024.0 * 1024.0 {
+            self.warn_val
+        } else {
+            self.normal_val
         }
     }
 }
 
-struct BackBuffer {
+struct DibSurface {
     dc: HDC,
     dib: HBITMAP,
     old_bmp: HGDIOBJ,
+    bits: *mut u32,
     width: i32,
     height: i32,
 }
 
-impl BackBuffer {
-    fn new(target_hdc: HDC, width: i32, height: i32) -> Option<Self> {
+impl DibSurface {
+    fn new(width: i32, height: i32) -> Option<Self> {
         unsafe {
-            let dc = CreateCompatibleDC(target_hdc);
+            let dc = CreateCompatibleDC(ptr::null_mut());
             if dc.is_null() {
                 return None;
             }
@@ -93,7 +120,7 @@ impl BackBuffer {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: width,
-                    biHeight: -height, // top-down 32-bit DIB
+                    biHeight: -height, // top-down 32-bit BGRA DIB
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB,
@@ -108,7 +135,7 @@ impl BackBuffer {
 
             let mut bits: *mut c_void = ptr::null_mut();
             let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-            if dib.is_null() {
+            if dib.is_null() || bits.is_null() {
                 DeleteDC(dc);
                 return None;
             }
@@ -118,14 +145,25 @@ impl BackBuffer {
                 dc,
                 dib,
                 old_bmp,
+                bits: bits as *mut u32,
                 width,
                 height,
             })
         }
     }
+
+    fn pixels_mut(&mut self) -> &mut [u32] {
+        let len = (self.width as usize).saturating_mul(self.height as usize);
+        unsafe { std::slice::from_raw_parts_mut(self.bits, len) }
+    }
+
+    fn pixels(&self) -> &[u32] {
+        let len = (self.width as usize).saturating_mul(self.height as usize);
+        unsafe { std::slice::from_raw_parts(self.bits, len) }
+    }
 }
 
-impl Drop for BackBuffer {
+impl Drop for DibSurface {
     fn drop(&mut self) {
         unsafe {
             if !self.dc.is_null() {
@@ -145,8 +183,10 @@ pub struct Renderer {
     cached_dpi: u32,
     cached_font_family: String,
     cached_font_size: i32,
+    cached_font_bold: bool,
     main_font: HFONT,
-    back_buffer: Option<BackBuffer>,
+    canvas: Option<DibSurface>,
+    mask: Option<DibSurface>,
 }
 
 impl Renderer {
@@ -155,8 +195,10 @@ impl Renderer {
             cached_dpi: 0,
             cached_font_family: String::new(),
             cached_font_size: 0,
+            cached_font_bold: true,
             main_font: ptr::null_mut(),
-            back_buffer: None,
+            canvas: None,
+            mask: None,
         }
     }
 
@@ -166,9 +208,9 @@ impl Renderer {
 
     fn net_base_width(style: SpeedUnitStyle) -> i32 {
         match style {
-            SpeedUnitStyle::Full => 56,
-            SpeedUnitStyle::Short => 46,
-            SpeedUnitStyle::None => 38,
+            SpeedUnitStyle::Full => 58,
+            SpeedUnitStyle::Short => 48,
+            SpeedUnitStyle::None => 40,
         }
     }
 
@@ -182,31 +224,32 @@ impl Renderer {
         let has_gpu_weather = cfg.show_gpu || cfg.show_weather;
 
         let mut cols = 0;
-        let mut total = px(8); // subtle left + right outer margin
+        let mut total = px(8);
 
         if has_net {
             total += px(Self::net_base_width(cfg.speed_unit_style));
             cols += 1;
         }
         if has_core {
-            total += px(54);
+            total += px(56);
             cols += 1;
         }
         if has_gpu_weather {
-            total += px(58);
+            total += px(60);
             cols += 1;
         }
 
         if cols > 1 {
-            total += (cols - 1) * px(14); // uniform Win11 native tray spacing (14px @ 96 DPI)
+            total += (cols - 1) * px(14);
         }
 
-        total.max(px(58))
+        total.max(px(60))
     }
 
     fn ensure_fonts(&mut self, cfg: &AppConfig, dpi: u32) {
         if self.cached_dpi == dpi
             && self.cached_font_size == cfg.font_size
+            && self.cached_font_bold == cfg.font_bold
             && self.cached_font_family == cfg.font_family
             && !self.main_font.is_null()
         {
@@ -214,10 +257,17 @@ impl Renderer {
         }
         self.destroy_fonts();
 
-        let height_px = -(((cfg.font_size.clamp(9, 18) as f64) * (dpi as f64 / 96.0)).round() as i32);
-        self.main_font = create_font(&cfg.font_family, height_px, FW_NORMAL as i32);
+        let height_px =
+            -(((cfg.font_size.clamp(9, 18) as f64) * (dpi as f64 / 96.0)).round() as i32);
+        let weight = if cfg.font_bold {
+            FW_SEMIBOLD as i32
+        } else {
+            FW_NORMAL as i32
+        };
+        self.main_font = create_font(&cfg.font_family, height_px, weight);
         self.cached_dpi = dpi;
         self.cached_font_size = cfg.font_size;
+        self.cached_font_bold = cfg.font_bold;
         self.cached_font_family = cfg.font_family.clone();
     }
 
@@ -230,46 +280,23 @@ impl Renderer {
         }
     }
 
-    /// Cached double-buffered offscreen 32-bit DIB render to eliminate flicker and GDI churn.
-    #[allow(clippy::too_many_arguments)]
-    pub fn paint(
-        &mut self,
-        target_hdc: HDC,
-        width: i32,
-        height: i32,
-        dpi: u32,
-        light_theme: bool,
-        hovered: bool,
-        cfg: &AppConfig,
-        snap: &SystemSnapshot,
-    ) {
-        if width <= 0 || height <= 0 {
-            return;
-        }
-        self.ensure_fonts(cfg, dpi);
-
-        let needs_alloc = match self.back_buffer {
-            Some(ref bb) => bb.width != width || bb.height != height,
+    fn ensure_surfaces(&mut self, width: i32, height: i32) -> bool {
+        let needs_alloc = match self.canvas {
+            Some(ref c) => c.width != width || c.height != height,
             None => true,
         };
         if needs_alloc {
-            self.back_buffer = BackBuffer::new(target_hdc, width, height);
+            self.canvas = DibSurface::new(width, height);
+            self.mask = DibSurface::new(width, height);
         }
-
-        let Some(ref bb) = self.back_buffer else {
-            return;
-        };
-
-        unsafe {
-            self.draw_contents(bb.dc, width, height, dpi, light_theme, hovered, cfg, snap);
-            BitBlt(target_hdc, 0, 0, width, height, bb.dc, 0, 0, SRCCOPY);
-        }
+        self.canvas.is_some() && self.mask.is_some()
     }
 
+    /// Renders smooth 32-bit premultiplied ARGB text and commits atomically via UpdateLayeredWindow.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn draw_contents(
-        &self,
-        hdc: HDC,
+    pub fn present_layered(
+        &mut self,
+        hwnd: HWND,
         width: i32,
         height: i32,
         dpi: u32,
@@ -278,40 +305,45 @@ impl Renderer {
         cfg: &AppConfig,
         snap: &SystemSnapshot,
     ) {
-        let palette = Palette::for_theme(light_theme);
+        if width <= 0 || height <= 0 || hwnd.is_null() {
+            return;
+        }
+        self.ensure_fonts(cfg, dpi);
+        if !self.ensure_surfaces(width, height) {
+            return;
+        }
+
+        let palette = Palette::for_theme(light_theme, cfg.color_style);
         let s = Self::metric_scale(cfg, dpi);
         let px = |v: i32| ((v as f64) * s).round() as i32;
         let dpi_px = |v: i32| ((v as f64) * (dpi as f64 / 96.0)).round() as i32;
 
-        // Fill base background with theme-matched transparent color key
-        let full_rect = RECT {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: height,
-        };
-        let bg_brush = CreateSolidBrush(palette.bg);
-        FillRect(hdc, &full_rect, bg_brush);
-        DeleteObject(bg_brush as _);
+        let font = self.main_font;
+        let canvas = self.canvas.as_mut().unwrap();
+        let mask = self.mask.as_mut().unwrap();
 
-        // Subtle Windows 11 taskbar hover pill
+        // Fill base with alpha=1/255 (invisible to the eye, yet catches mouse hover & right-click).
+        canvas.pixels_mut().fill(0x01_00_00_00);
+
         if hovered {
-            let hover_brush = CreateSolidBrush(palette.hover_bg);
-            let old_brush = SelectObject(hdc, hover_brush as _);
-            let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
-            let radius = dpi_px(6);
-            RoundRect(hdc, 0, 1, width, height - 1, radius, radius);
-            SelectObject(hdc, old_pen);
-            SelectObject(hdc, old_brush);
-            DeleteObject(hover_brush as _);
+            fill_rounded_hover_pill(
+                canvas.pixels_mut(),
+                width,
+                height,
+                dpi_px(5),
+                palette.hover_rgb,
+                palette.hover_alpha,
+            );
         }
 
-        SetBkMode(hdc, TRANSPARENT as i32);
-        let old_font = SelectObject(hdc, self.main_font as _);
+        unsafe {
+            SetBkMode(mask.dc, TRANSPARENT as i32);
+            SetTextColor(mask.dc, 0x00FF_FFFF);
+        }
+        let old_font = unsafe { SelectObject(mask.dc, font as _) };
 
         let pad_x = px(4);
         let col_gap = px(14);
-        // Adaptive vertical inset so 10-16px fonts fit cleanly without vertical clipping.
         let v_inset = if cfg.font_size >= 14 {
             dpi_px(1)
         } else {
@@ -325,7 +357,7 @@ impl Renderer {
         let mut cursor_x = pad_x;
         let mut drawn_cols = 0;
 
-        // Column 1: Network speed (centered arrow slot + right-aligned speed)
+        // Column 1: Network speed
         if cfg.show_net {
             let col_w = px(Self::net_base_width(cfg.speed_unit_style));
             let slot_w = px(10);
@@ -336,8 +368,9 @@ impl Renderer {
                 .trim()
                 .to_string();
 
-            self.draw_slot_value_row(
-                hdc,
+            draw_slot_value_alpha(
+                canvas,
+                mask,
                 cursor_x,
                 slot_w,
                 col_w,
@@ -345,10 +378,11 @@ impl Renderer {
                 "↑",
                 &up_str,
                 palette.label,
-                palette.text,
+                palette.net_color(snap.net_up_bps, cfg.color_style),
             );
-            self.draw_slot_value_row(
-                hdc,
+            draw_slot_value_alpha(
+                canvas,
+                mask,
                 cursor_x,
                 slot_w,
                 col_w,
@@ -356,25 +390,26 @@ impl Renderer {
                 "↓",
                 &down_str,
                 palette.label,
-                palette.text,
+                palette.net_color(snap.net_down_bps, cfg.color_style),
             );
 
             cursor_x += col_w;
             drawn_cols += 1;
         }
 
-        // Column 2: CPU & 内存 (clean native typography, centered 26px label slot + right-aligned %)
+        // Column 2: CPU & 内存
         if cfg.show_cpu || cfg.show_mem {
             if drawn_cols > 0 {
                 cursor_x += col_gap;
             }
-            let col_w = px(54);
+            let col_w = px(56);
             let slot_w = px(26);
 
             if cfg.show_cpu {
                 let cpu_text = format!("{:.0}%", snap.cpu_usage.round().clamp(0.0, 100.0));
-                self.draw_slot_value_row(
-                    hdc,
+                draw_slot_value_alpha(
+                    canvas,
+                    mask,
                     cursor_x,
                     slot_w,
                     col_w,
@@ -387,8 +422,9 @@ impl Renderer {
             }
             if cfg.show_mem {
                 let mem_text = format!("{:.0}%", snap.mem_usage.round().clamp(0.0, 100.0));
-                self.draw_slot_value_row(
-                    hdc,
+                draw_slot_value_alpha(
+                    canvas,
+                    mask,
                     cursor_x,
                     slot_w,
                     col_w,
@@ -404,12 +440,12 @@ impl Renderer {
             drawn_cols += 1;
         }
 
-        // Column 3: GPU & 天气 (城市 + 当前气温)
+        // Column 3: GPU & 天气
         if cfg.show_gpu || cfg.show_weather {
             if drawn_cols > 0 {
                 cursor_x += col_gap;
             }
-            let col_w = px(58);
+            let col_w = px(60);
             let slot_w = px(28);
 
             if cfg.show_gpu {
@@ -420,8 +456,9 @@ impl Renderer {
                     ),
                     None => ("--%".to_string(), palette.label),
                 };
-                self.draw_slot_value_row(
-                    hdc,
+                draw_slot_value_alpha(
+                    canvas,
+                    mask,
                     cursor_x,
                     slot_w,
                     col_w,
@@ -439,11 +476,12 @@ impl Renderer {
                     snap.weather.city.as_str()
                 };
                 let (temp_text, temp_color) = match snap.weather.temp_c {
-                    Some(t) => (format!("{t}°C"), palette.text),
+                    Some(t) => (format!("{t}°C"), palette.weather_val),
                     None => ("--°C".to_string(), palette.label),
                 };
-                self.draw_slot_value_row(
-                    hdc,
+                draw_slot_value_alpha(
+                    canvas,
+                    mask,
                     cursor_x,
                     slot_w,
                     col_w,
@@ -456,62 +494,191 @@ impl Renderer {
             }
         }
 
-        SelectObject(hdc, old_font);
-    }
+        unsafe {
+            SelectObject(mask.dc, old_font);
 
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn draw_slot_value_row(
-        &self,
-        hdc: HDC,
-        x: i32,
-        slot_w: i32,
-        total_w: i32,
-        (top, bottom): (i32, i32),
-        label: &str,
-        value: &str,
-        label_color: u32,
-        val_color: u32,
-    ) {
-        let mut lbl_rect = RECT {
-            left: x,
-            top,
-            right: x + slot_w,
-            bottom,
-        };
-        SetTextColor(hdc, label_color);
-        draw_text_w(
-            hdc,
-            label,
-            &mut lbl_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP,
-        );
+            let pt_src = POINT { x: 0, y: 0 };
+            let size = SIZE {
+                cx: width,
+                cy: height,
+            };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
 
-        let mut val_rect = RECT {
-            left: x + slot_w,
-            top,
-            right: x + total_w,
-            bottom,
-        };
-        SetTextColor(hdc, val_color);
-        draw_text_w(
-            hdc,
-            value,
-            &mut val_rect,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP,
-        );
+            UpdateLayeredWindow(
+                hwnd,
+                ptr::null_mut(),
+                ptr::null(),
+                &size,
+                canvas.dc,
+                &pt_src,
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+        }
     }
 }
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        self.back_buffer = None;
+        self.canvas = None;
+        self.mask = None;
         self.destroy_fonts();
     }
 }
 
-unsafe fn draw_text_w(hdc: HDC, text: &str, rect: &mut RECT, flags: u32) {
+#[allow(clippy::too_many_arguments)]
+fn draw_slot_value_alpha(
+    canvas: &mut DibSurface,
+    mask: &mut DibSurface,
+    x: i32,
+    slot_w: i32,
+    total_w: i32,
+    (top, bottom): (i32, i32),
+    label: &str,
+    value: &str,
+    label_color: Rgb,
+    val_color: Rgb,
+) {
+    draw_text_alpha(
+        canvas,
+        mask,
+        label,
+        RECT {
+            left: x,
+            top,
+            right: x + slot_w,
+            bottom,
+        },
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP,
+        label_color,
+    );
+
+    draw_text_alpha(
+        canvas,
+        mask,
+        value,
+        RECT {
+            left: x + slot_w,
+            top,
+            right: x + total_w,
+            bottom,
+        },
+        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP,
+        val_color,
+    );
+}
+
+/// Renders anti-aliased white text onto the black mask DIB, extracts exact coverage alpha (0..=255),
+/// and composites premultiplied ARGB onto `canvas` for silky-smooth, halo-free Win11 taskbar text.
+fn draw_text_alpha(
+    canvas: &mut DibSurface,
+    mask: &mut DibSurface,
+    text: &str,
+    mut rect: RECT,
+    flags: u32,
+    color: Rgb,
+) {
+    let w = canvas.width;
+    let h = canvas.height;
+    let x0 = (rect.left - 4).clamp(0, w);
+    let x1 = (rect.right + 4).clamp(0, w);
+    let y0 = (rect.top - 4).clamp(0, h);
+    let y1 = (rect.bottom + 4).clamp(0, h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    // Clear only the local mask region to black.
+    let mask_pixels = mask.pixels_mut();
+    for y in y0..y1 {
+        let row = (y * w) as usize;
+        mask_pixels[row + x0 as usize..row + x1 as usize].fill(0);
+    }
+
     let wide: Vec<u16> = text.encode_utf16().collect();
-    DrawTextW(hdc, wide.as_ptr(), wide.len() as i32, rect, flags);
+    unsafe {
+        DrawTextW(mask.dc, wide.as_ptr(), wide.len() as i32, &mut rect, flags);
+        GdiFlush();
+    }
+
+    let mask_ro = mask.pixels();
+    let dst = canvas.pixels_mut();
+    let (cr, cg, cb) = (color.0 as u32, color.1 as u32, color.2 as u32);
+
+    for y in y0..y1 {
+        let row = (y * w) as usize;
+        for x in x0..x1 {
+            let idx = row + x as usize;
+            let cov = (mask_ro[idx] >> 8) & 0xFF;
+            if cov == 0 {
+                continue;
+            }
+            let sr = (cr * cov + 127) / 255;
+            let sg = (cg * cov + 127) / 255;
+            let sb = (cb * cov + 127) / 255;
+
+            let d = dst[idx];
+            let da = (d >> 24) & 0xFF;
+            let dr = (d >> 16) & 0xFF;
+            let dg = (d >> 8) & 0xFF;
+            let db = d & 0xFF;
+
+            let inv = 255 - cov;
+            let oa = (cov + (da * inv + 127) / 255).min(255);
+            let or = (sr + (dr * inv + 127) / 255).min(255);
+            let og = (sg + (dg * inv + 127) / 255).min(255);
+            let ob = (sb + (db * inv + 127) / 255).min(255);
+
+            dst[idx] = (oa << 24) | (or << 16) | (og << 8) | ob;
+        }
+    }
+}
+
+fn fill_rounded_hover_pill(
+    pixels: &mut [u32],
+    width: i32,
+    height: i32,
+    radius: i32,
+    rgb: Rgb,
+    alpha: u8,
+) {
+    let a = alpha as u32;
+    let pr = (rgb.0 as u32 * a + 127) / 255;
+    let pg = (rgb.1 as u32 * a + 127) / 255;
+    let pb = (rgb.2 as u32 * a + 127) / 255;
+    let val = (a << 24) | (pr << 16) | (pg << 8) | pb;
+
+    let r = radius.clamp(1, (height / 2).max(1));
+    let r2 = r * r;
+
+    for y in 1..(height - 1) {
+        let row = (y * width) as usize;
+        for x in 0..width {
+            let dx = if x < r {
+                r - 1 - x
+            } else if x >= width - r {
+                x - (width - r)
+            } else {
+                0
+            };
+            let dy = if y - 1 < r {
+                r - 1 - (y - 1)
+            } else if y >= height - 1 - r {
+                y - (height - 1 - r)
+            } else {
+                0
+            };
+            if dx * dx + dy * dy <= r2 {
+                pixels[row + x as usize] = val;
+            }
+        }
+    }
 }
 
 fn create_font(face: &str, height: i32, weight: i32) -> HFONT {
