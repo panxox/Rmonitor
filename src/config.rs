@@ -16,6 +16,22 @@ pub enum ThemeMode {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpeedUnitStyle {
+    /// Complete unit with "/s", e.g. "1.5 K/s", "2.6 M/s".
+    Full,
+    /// Unit letter without "/s", e.g. "1.5 K", "2.6 M".
+    Short,
+    /// Numeric value only, no unit suffix, e.g. "1.5", "2.6".
+    None,
+}
+
+impl Default for SpeedUnitStyle {
+    fn default() -> Self {
+        Self::Full
+    }
+}
+
 pub const DEFAULT_FONT_FAMILY: &str = "Microsoft YaHei UI";
 pub const DEFAULT_FONT_SIZE: i32 = 12;
 
@@ -34,6 +50,7 @@ pub struct AppConfig {
     pub offset_x: i32,
     pub font_family: String,
     pub font_size: i32,
+    pub speed_unit_style: SpeedUnitStyle,
 }
 
 impl Default for AppConfig {
@@ -51,6 +68,7 @@ impl Default for AppConfig {
             offset_x: 0,
             font_family: DEFAULT_FONT_FAMILY.to_string(),
             font_size: DEFAULT_FONT_SIZE,
+            speed_unit_style: SpeedUnitStyle::Full,
         }
     }
 }
@@ -269,6 +287,7 @@ mod tests {
             offset_x: -12,
             font_family: "".to_string(),
             font_size: 40,
+            speed_unit_style: SpeedUnitStyle::Short,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let parsed = serde_json::from_str::<AppConfig>(&json).unwrap().sanitized();
@@ -279,5 +298,6 @@ mod tests {
         assert_eq!(parsed.offset_x, -12);
         assert_eq!(parsed.font_family, DEFAULT_FONT_FAMILY);
         assert_eq!(parsed.font_size, 18);
+        assert_eq!(parsed.speed_unit_style, SpeedUnitStyle::Short);
     }
 }

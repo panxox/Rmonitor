@@ -11,7 +11,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
 };
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, SpeedUnitStyle};
 use crate::metrics::{format_speed, SystemSnapshot};
 
 /// Helper to pack RGB into Win32 COLORREF (0x00BBGGRR).
@@ -164,6 +164,14 @@ impl Renderer {
         (dpi as f64 / 96.0) * (cfg.font_size.clamp(9, 18) as f64 / 12.0)
     }
 
+    fn net_base_width(style: SpeedUnitStyle) -> i32 {
+        match style {
+            SpeedUnitStyle::Full => 56,
+            SpeedUnitStyle::Short => 46,
+            SpeedUnitStyle::None => 38,
+        }
+    }
+
     /// Calculates compact required widget width in physical pixels for the active metrics, font size & DPI.
     pub fn preferred_width(&self, cfg: &AppConfig, dpi: u32) -> i32 {
         let s = Self::metric_scale(cfg, dpi);
@@ -177,7 +185,7 @@ impl Renderer {
         let mut total = px(8); // subtle left + right outer margin
 
         if has_net {
-            total += px(56);
+            total += px(Self::net_base_width(cfg.speed_unit_style));
             cols += 1;
         }
         if has_core {
@@ -319,10 +327,14 @@ impl Renderer {
 
         // Column 1: Network speed (centered arrow slot + right-aligned speed)
         if cfg.show_net {
-            let col_w = px(56);
+            let col_w = px(Self::net_base_width(cfg.speed_unit_style));
             let slot_w = px(10);
-            let up_str = format_speed(snap.net_up_bps).trim().to_string();
-            let down_str = format_speed(snap.net_down_bps).trim().to_string();
+            let up_str = format_speed(snap.net_up_bps, cfg.speed_unit_style)
+                .trim()
+                .to_string();
+            let down_str = format_speed(snap.net_down_bps, cfg.speed_unit_style)
+                .trim()
+                .to_string();
 
             self.draw_slot_value_row(
                 hdc,
@@ -554,5 +566,16 @@ mod tests {
             ..Default::default()
         };
         assert!(renderer.preferred_width(&net_only, 96) < w_96);
+
+        let short_unit = AppConfig {
+            speed_unit_style: SpeedUnitStyle::Short,
+            ..Default::default()
+        };
+        let no_unit = AppConfig {
+            speed_unit_style: SpeedUnitStyle::None,
+            ..Default::default()
+        };
+        assert!(renderer.preferred_width(&short_unit, 96) < w_96);
+        assert!(renderer.preferred_width(&no_unit, 96) < renderer.preferred_width(&short_unit, 96));
     }
 }

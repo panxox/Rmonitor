@@ -4,6 +4,7 @@ pub mod memory;
 pub mod network;
 pub mod weather;
 
+use crate::config::SpeedUnitStyle;
 use cpu::CpuMonitor;
 use gpu::GpuMonitor;
 use memory::MemoryMonitor;
@@ -70,8 +71,8 @@ impl MetricsCollector {
     }
 }
 
-/// Formats a byte-per-second throughput into a compact, fixed-feel string suitable for taskbar display.
-pub fn format_speed(bytes_per_sec: f64) -> String {
+/// Formats a byte-per-second throughput into a compact string using the selected unit display style.
+pub fn format_speed(bytes_per_sec: f64, style: SpeedUnitStyle) -> String {
     let bps = if bytes_per_sec.is_finite() && bytes_per_sec > 0.0 {
         bytes_per_sec
     } else {
@@ -82,22 +83,29 @@ pub fn format_speed(bytes_per_sec: f64) -> String {
     const MB: f64 = 1024.0 * 1024.0;
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-    if bps >= GB {
-        if bps >= 99.95 * GB {
-            format!("{:4.0} G/s", bps / GB)
+    let (num, unit) = if bps >= GB {
+        let s = if bps >= 99.95 * GB {
+            format!("{:4.0}", bps / GB)
         } else {
-            format!("{:4.1} G/s", bps / GB)
-        }
+            format!("{:4.1}", bps / GB)
+        };
+        (s, "G")
     } else if bps >= 99.95 * MB {
-        format!("{:4.0} M/s", bps / MB)
+        (format!("{:4.0}", bps / MB), "M")
     } else if bps >= MB {
-        format!("{:4.1} M/s", bps / MB)
+        (format!("{:4.1}", bps / MB), "M")
     } else if bps >= 99.95 * KB {
-        format!("{:4.0} K/s", bps / KB)
+        (format!("{:4.0}", bps / KB), "K")
     } else if bps >= KB {
-        format!("{:4.1} K/s", bps / KB)
+        (format!("{:4.1}", bps / KB), "K")
     } else {
-        format!("{:4.0} B/s", bps)
+        (format!("{:4.0}", bps), "B")
+    };
+
+    match style {
+        SpeedUnitStyle::Full => format!("{num} {unit}/s"),
+        SpeedUnitStyle::Short => format!("{num} {unit}"),
+        SpeedUnitStyle::None => num,
     }
 }
 
@@ -137,16 +145,27 @@ mod tests {
 
     #[test]
     fn test_format_speed_ranges() {
-        assert_eq!(format_speed(-5.0), "   0 B/s");
-        assert_eq!(format_speed(f64::NAN), "   0 B/s");
-        assert_eq!(format_speed(0.0), "   0 B/s");
-        assert_eq!(format_speed(512.0), " 512 B/s");
-        assert_eq!(format_speed(1536.0), " 1.5 K/s");
-        assert_eq!(format_speed(99.96 * 1024.0), " 100 K/s");
-        assert_eq!(format_speed(256.0 * 1024.0), " 256 K/s");
-        assert_eq!(format_speed(99.96 * 1024.0 * 1024.0), " 100 M/s");
-        assert_eq!(format_speed(2.5 * 1024.0 * 1024.0), " 2.5 M/s");
-        assert_eq!(format_speed(1.2 * 1024.0 * 1024.0 * 1024.0), " 1.2 G/s");
+        assert_eq!(format_speed(-5.0, SpeedUnitStyle::Full), "   0 B/s");
+        assert_eq!(format_speed(f64::NAN, SpeedUnitStyle::Full), "   0 B/s");
+        assert_eq!(format_speed(0.0, SpeedUnitStyle::Full), "   0 B/s");
+        assert_eq!(format_speed(512.0, SpeedUnitStyle::Full), " 512 B/s");
+        assert_eq!(format_speed(1536.0, SpeedUnitStyle::Full), " 1.5 K/s");
+        assert_eq!(format_speed(99.96 * 1024.0, SpeedUnitStyle::Full), " 100 K/s");
+        assert_eq!(format_speed(256.0 * 1024.0, SpeedUnitStyle::Full), " 256 K/s");
+        assert_eq!(format_speed(99.96 * 1024.0 * 1024.0, SpeedUnitStyle::Full), " 100 M/s");
+        assert_eq!(format_speed(2.5 * 1024.0 * 1024.0, SpeedUnitStyle::Full), " 2.5 M/s");
+        assert_eq!(
+            format_speed(1.2 * 1024.0 * 1024.0 * 1024.0, SpeedUnitStyle::Full),
+            " 1.2 G/s"
+        );
+
+        assert_eq!(format_speed(1536.0, SpeedUnitStyle::Short), " 1.5 K");
+        assert_eq!(format_speed(2.5 * 1024.0 * 1024.0, SpeedUnitStyle::Short), " 2.5 M");
+        assert_eq!(format_speed(512.0, SpeedUnitStyle::Short), " 512 B");
+
+        assert_eq!(format_speed(1536.0, SpeedUnitStyle::None), " 1.5");
+        assert_eq!(format_speed(2.5 * 1024.0 * 1024.0, SpeedUnitStyle::None), " 2.5");
+        assert_eq!(format_speed(512.0, SpeedUnitStyle::None), " 512");
     }
 
     #[test]

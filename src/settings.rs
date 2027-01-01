@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_VSCROLL,
 };
 
-use crate::config::{AppConfig, ThemeMode};
+use crate::config::{AppConfig, SpeedUnitStyle, ThemeMode};
 use crate::metrics::{format_bytes, SystemSnapshot};
 
 pub const ACTION_CONFIG_UPDATED: usize = 1;
@@ -40,6 +40,7 @@ const ID_CMB_FONT: i32 = 2101;
 const ID_CMB_SIZE: i32 = 2102;
 const ID_CMB_THEME: i32 = 2103;
 const ID_CMB_REFRESH: i32 = 2104;
+const ID_CMB_NET_UNIT: i32 = 2105;
 
 const ID_BTN_LEFT: i32 = 2201;
 const ID_BTN_RESET_POS: i32 = 2202;
@@ -307,7 +308,7 @@ unsafe fn build_controls(
     SendMessageW(cmb_theme, CB_SETCURSEL, theme_idx, 0);
 
     add_label(parent, hinst, font, 0, "刷新频率:", 28, 190, 68, 22);
-    let cmb_refresh = add_combobox(parent, hinst, font, ID_CMB_REFRESH, 98, 186, 130, 120);
+    let cmb_refresh = add_combobox(parent, hinst, font, ID_CMB_REFRESH, 98, 186, 110, 120);
     for (idx, (&ms, label)) in REFRESH_RATES
         .iter()
         .zip(["0.5 秒 (高频)", "1.0 秒 (推荐)", "2.0 秒 (省电)"])
@@ -319,6 +320,19 @@ unsafe fn build_controls(
             SendMessageW(cmb_refresh, CB_SETCURSEL, idx, 0);
         }
     }
+
+    add_label(parent, hinst, font, 0, "单位:", 224, 190, 40, 22);
+    let cmb_unit = add_combobox(parent, hinst, font, ID_CMB_NET_UNIT, 266, 186, 118, 120);
+    for label in ["完整显示 (K/s)", "不显示 /s (K)", "不显示单位"] {
+        let wide = to_wide(label);
+        SendMessageW(cmb_unit, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+    }
+    let unit_idx = match cfg.speed_unit_style {
+        SpeedUnitStyle::Full => 0,
+        SpeedUnitStyle::Short => 1,
+        SpeedUnitStyle::None => 2,
+    };
+    SendMessageW(cmb_unit, CB_SETCURSEL, unit_idx, 0);
 
     // Section 3: 任务栏位置微调
     add_group(parent, hinst, font, "任务栏位置微调", 14, 234, 386, 58);
@@ -444,6 +458,18 @@ unsafe extern "system" fn settings_wnd_proc(
                             cfg.refresh_ms = ms;
                             updated_config = true;
                         }
+                    }
+                }
+                ID_CMB_NET_UNIT if notif == CBN_SELCHANGE => {
+                    let idx = SendMessageW(GetDlgItem(hwnd, ID_CMB_NET_UNIT), CB_GETCURSEL, 0, 0);
+                    let style = match idx {
+                        1 => SpeedUnitStyle::Short,
+                        2 => SpeedUnitStyle::None,
+                        _ => SpeedUnitStyle::Full,
+                    };
+                    if let Ok(mut cfg) = state.config.lock() {
+                        cfg.speed_unit_style = style;
+                        updated_config = true;
                     }
                 }
                 ID_BTN_LEFT | ID_BTN_RIGHT | ID_BTN_RESET_POS => {
